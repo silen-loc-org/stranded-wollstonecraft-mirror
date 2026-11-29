@@ -54,97 +54,291 @@ pub enum Move {
     ThugJab,
 }
 
-pub struct MoveSpec {
-    pub duration: f32,
-    pub hit_frame: f32,
-    pub reach: f32,
-    pub damage: f32,
-    /// Forward step speed (m/s) during the wind-up, so a strike carries weight
-    /// and momentum instead of planting her dead still.
-    pub step: f32,
-    pub clip: crate::anim::Clip,
+/// Buttons that go through the input buffer (see `input.rs`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Press {
+    Jab,
+    Kick,
+    Throw,
+    Dodge,
+    Confront,
+    Start,
 }
 
-impl Move {
-    pub fn spec(self) -> MoveSpec {
-        use crate::anim::Clip;
+impl Press {
+    /// The move this button starts when nothing is chaining.
+    pub fn base_move(self) -> Option<Move> {
         match self {
-            Move::Jab => MoveSpec {
-                duration: 0.36,
-                hit_frame: 0.11,
-                reach: 1.25,
-                damage: 7.0,
-                step: 0.9,
-                clip: Clip::Jab,
-            },
-            Move::Cross => MoveSpec {
-                duration: 0.46,
-                hit_frame: 0.15,
-                reach: 1.3,
-                damage: 11.0,
-                step: 1.2,
-                clip: Clip::Cross,
-            },
-            Move::Kick => MoveSpec {
-                duration: 0.7,
-                hit_frame: 0.29,
-                reach: 1.75,
-                damage: 15.0,
-                step: 0.5,
-                clip: Clip::Kick,
-            },
-            Move::Throw => MoveSpec {
-                duration: 1.15,
-                hit_frame: 0.62,
-                reach: 1.0,
-                damage: 26.0,
-                step: 0.4,
-                clip: Clip::Throw,
-            },
-            Move::Hook => MoveSpec {
-                duration: 1.3,
-                hit_frame: 0.82,
-                reach: 1.45,
-                damage: 22.0,
-                step: 0.6,
-                clip: Clip::Hook,
-            },
-            Move::ThugJab => MoveSpec {
-                duration: 0.45,
-                hit_frame: 0.12,
-                reach: 1.25,
-                damage: 6.0,
-                step: 0.6,
-                clip: Clip::Jab,
-            },
+            Press::Jab => Some(Move::Jab),
+            Press::Kick => Some(Move::Kick),
+            Press::Throw => Some(Move::Throw),
+            _ => None,
         }
     }
 }
 
-/// An attack in progress. `t` runs from 0 to the move's duration; the hit is
-/// resolved once, when `t` passes the hit frame.
+/// One row of the move table. Every move runs startup → active → recovery.
+/// All times are in seconds.
+pub struct MoveSpec {
+    /// Wind-up before the strike can connect.
+    pub startup: f32,
+    /// Window in which it connects (checked every tick).
+    pub active: f32,
+    /// Coming back to guard.
+    pub recovery: f32,
+    /// After contact (a hit or a block), how long until the next strike can
+    /// cancel the rest of this one.
+    pub cancel_on_hit: f32,
+    /// On a whiff, how far into the move the next strike can cancel it.
+    pub cancel_on_whiff: f32,
+    /// How far into recovery a block or a dodge can cancel it.
+    pub defend_cancel: f32,
+    /// Which press chains into which move inside the cancel window. Presses
+    /// not listed here wait for the move to end.
+    pub chains: &'static [(Press, Move)],
+    pub reach: f32,
+    pub damage: f32,
+    /// Forward step speed (m/s) during startup and active, so a strike
+    /// carries weight and momentum instead of planting her dead still.
+    pub step: f32,
+    /// Push (m/s) given to whoever it hits.
+    pub knockback: f32,
+    pub clip: crate::anim::Clip,
+}
+
+impl MoveSpec {
+    pub fn duration(&self) -> f32 {
+        self.startup + self.active + self.recovery
+    }
+}
+
+const NEVER: f32 = f32::INFINITY;
+
+/// The move table. Tune feel here; the code only reads these numbers.
+const JAB: MoveSpec = MoveSpec {
+    startup: 0.10,
+    active: 0.05,
+    recovery: 0.21,
+    cancel_on_hit: 0.05,
+    cancel_on_whiff: 0.24,
+    defend_cancel: 0.0,
+    chains: &[
+        (Press::Jab, Move::Cross),
+        (Press::Kick, Move::Kick),
+        (Press::Throw, Move::Throw),
+    ],
+    reach: 1.25,
+    damage: 7.0,
+    step: 0.9,
+    knockback: 1.6,
+    clip: crate::anim::Clip::Jab,
+};
+const CROSS: MoveSpec = MoveSpec {
+    startup: 0.13,
+    active: 0.05,
+    recovery: 0.28,
+    cancel_on_hit: 0.07,
+    cancel_on_whiff: 0.32,
+    defend_cancel: 0.03,
+    chains: &[
+        (Press::Jab, Move::Jab),
+        (Press::Kick, Move::Kick),
+        (Press::Throw, Move::Throw),
+    ],
+    reach: 1.3,
+    damage: 11.0,
+    step: 1.2,
+    knockback: 2.4,
+    clip: crate::anim::Clip::Cross,
+};
+const KICK: MoveSpec = MoveSpec {
+    startup: 0.26,
+    active: 0.07,
+    recovery: 0.37,
+    cancel_on_hit: 0.12,
+    cancel_on_whiff: 0.55,
+    defend_cancel: 0.08,
+    chains: &[(Press::Jab, Move::Jab)],
+    reach: 1.75,
+    damage: 15.0,
+    step: 0.5,
+    knockback: 3.2,
+    clip: crate::anim::Clip::Kick,
+};
+const THROW: MoveSpec = MoveSpec {
+    startup: 0.58,
+    active: 0.06,
+    recovery: 0.51,
+    cancel_on_hit: NEVER,
+    cancel_on_whiff: NEVER,
+    defend_cancel: 0.2,
+    chains: &[],
+    reach: 1.0,
+    damage: 26.0,
+    step: 0.4,
+    knockback: 0.0,
+    clip: crate::anim::Clip::Throw,
+};
+const HOOK: MoveSpec = MoveSpec {
+    startup: 0.80,
+    active: 0.06,
+    recovery: 0.44,
+    cancel_on_hit: NEVER,
+    cancel_on_whiff: NEVER,
+    defend_cancel: NEVER,
+    chains: &[],
+    reach: 1.45,
+    damage: 22.0,
+    step: 0.6,
+    knockback: 3.0,
+    clip: crate::anim::Clip::Hook,
+};
+const THUG_JAB: MoveSpec = MoveSpec {
+    startup: 0.11,
+    active: 0.05,
+    recovery: 0.29,
+    cancel_on_hit: NEVER,
+    cancel_on_whiff: NEVER,
+    defend_cancel: NEVER,
+    chains: &[],
+    reach: 1.25,
+    damage: 6.0,
+    step: 0.6,
+    knockback: 1.4,
+    clip: crate::anim::Clip::Jab,
+};
+
+impl Move {
+    pub fn spec(self) -> &'static MoveSpec {
+        match self {
+            Move::Jab => &JAB,
+            Move::Cross => &CROSS,
+            Move::Kick => &KICK,
+            Move::Throw => &THROW,
+            Move::Hook => &HOOK,
+            Move::ThugJab => &THUG_JAB,
+        }
+    }
+}
+
+/// Mara's dodge: a quick step out of the way with a short invulnerable window.
+pub struct DodgeSpec {
+    pub duration: f32,
+    /// Speed at the start; it falls off linearly to 0 (distance = speed × duration / 2).
+    pub speed: f32,
+    /// Hits that would land in this window miss.
+    pub invulnerable: (f32, f32),
+    /// From here a strike can cancel the rest of the dodge.
+    pub attack_cancel: f32,
+    /// Slipping his hook leaves him open this long.
+    pub punish_window: f32,
+}
+
+pub const DODGE: DodgeSpec = DodgeSpec {
+    duration: 0.36,
+    speed: 6.0,
+    invulnerable: (0.02, 0.26),
+    attack_cancel: 0.24,
+    punish_window: 0.7,
+};
+
+/// Hit feedback, in seconds of real time.
+pub struct FeelSpec {
+    /// Hitstop grows from `min` (lightest hit) to `max` (heaviest).
+    pub hitstop_min: f32,
+    pub hitstop_max: f32,
+    /// Damage at which hitstop and shake reach their maximum.
+    pub heavy_damage: f32,
+    /// Knockback decay rate (1/s).
+    pub push_decay: f32,
+    /// Getting hit interrupts Mara's move and stuns her this long.
+    pub player_hitstun: f32,
+}
+
+pub const FEEL: FeelSpec = FeelSpec {
+    hitstop_min: 0.05,
+    hitstop_max: 0.08,
+    heavy_damage: 26.0,
+    push_decay: 9.0,
+    player_hitstun: 0.22,
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Phase {
+    Startup,
+    Active,
+    Recovery,
+    Done,
+}
+
+/// An attack in progress. `t` runs from 0 to the move's duration; the hit
+/// lands on the first tick of the active window that finds a target.
 #[derive(Component)]
 pub struct Attack {
     pub kind: Move,
     pub t: f32,
-    pub hit_frame: f32,
-    pub duration: f32,
+    /// The active window is over (it hit, was blocked, or whiffed).
     pub resolved: bool,
-    /// Player only: a follow-up queued during this move (jab -> cross).
-    pub queued: Option<Move>,
+    /// When it made contact (hit or blocked), as a time into the move.
+    pub contact: Option<f32>,
 }
 
 impl Attack {
     pub fn new(kind: Move) -> Self {
-        let s = kind.spec();
         Self {
             kind,
             t: 0.0,
-            hit_frame: s.hit_frame,
-            duration: s.duration,
             resolved: false,
-            queued: None,
+            contact: None,
         }
+    }
+
+    pub fn spec(&self) -> &'static MoveSpec {
+        self.kind.spec()
+    }
+
+    pub fn phase(&self) -> Phase {
+        let s = self.spec();
+        if self.t < s.startup {
+            Phase::Startup
+        } else if self.t < s.startup + s.active {
+            Phase::Active
+        } else if self.t < s.duration() {
+            Phase::Recovery
+        } else {
+            Phase::Done
+        }
+    }
+
+    /// The next strike may cancel the rest of this one.
+    pub fn chain_open(&self) -> bool {
+        let s = self.spec();
+        match self.contact {
+            Some(at) => self.t >= at + s.cancel_on_hit,
+            None => self.resolved && self.t >= s.cancel_on_whiff,
+        }
+    }
+
+    /// A block or a dodge may cancel the rest of this one.
+    pub fn defend_open(&self) -> bool {
+        let s = self.spec();
+        self.t >= s.startup + s.active + s.defend_cancel
+    }
+}
+
+/// Mara is dodging: `dir` is the unit direction she steps in.
+#[derive(Component)]
+pub struct Dodge {
+    pub t: f32,
+    pub dir: Vec3,
+    /// A hit was slipped during this dodge (for feedback, once).
+    pub slipped: bool,
+}
+
+impl Dodge {
+    pub fn invulnerable(&self) -> bool {
+        let (a, b) = DODGE.invulnerable;
+        self.t >= a && self.t < b
     }
 }
 
@@ -166,6 +360,8 @@ pub struct Mover {
     pub velocity: Vec3,
     /// Yaw the character should turn towards (radians, 0 = +Z).
     pub face: Option<f32>,
+    /// Knockback on top of `velocity`; it decays on its own.
+    pub push: Vec3,
 }
 
 /// The child entity holding a character's capsule collider.
@@ -323,4 +519,58 @@ pub enum Sfx {
     Cheer,
     Footstep,
     Door,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn phases_follow_the_table() {
+        let mut a = Attack::new(Move::Jab);
+        assert_eq!(a.phase(), Phase::Startup);
+        a.t = JAB.startup + 0.01;
+        assert_eq!(a.phase(), Phase::Active);
+        a.t = JAB.startup + JAB.active + 0.01;
+        assert_eq!(a.phase(), Phase::Recovery);
+        a.t = JAB.duration();
+        assert_eq!(a.phase(), Phase::Done);
+    }
+
+    #[test]
+    fn chain_opens_sooner_on_contact_than_on_a_whiff() {
+        let mut hit = Attack::new(Move::Jab);
+        hit.t = 0.11;
+        hit.resolved = true;
+        hit.contact = Some(0.11);
+        assert!(!hit.chain_open());
+        hit.t = 0.11 + JAB.cancel_on_hit;
+        assert!(hit.chain_open());
+
+        let mut whiff = Attack::new(Move::Jab);
+        whiff.resolved = true;
+        whiff.t = 0.11 + JAB.cancel_on_hit;
+        assert!(!whiff.chain_open());
+        whiff.t = JAB.cancel_on_whiff;
+        assert!(whiff.chain_open());
+    }
+
+    #[test]
+    fn defending_cancels_recovery_only() {
+        let mut a = Attack::new(Move::Kick);
+        a.t = KICK.startup;
+        assert!(!a.defend_open());
+        a.t = KICK.startup + KICK.active + KICK.defend_cancel;
+        assert!(a.defend_open());
+        assert!(!Attack::new(Move::Hook).defend_open());
+    }
+
+    #[test]
+    fn cancel_windows_open_before_the_move_ends() {
+        for m in [Move::Jab, Move::Cross, Move::Kick] {
+            let s = m.spec();
+            assert!(s.startup + s.cancel_on_hit < s.duration(), "{m:?}");
+            assert!(s.cancel_on_whiff < s.duration(), "{m:?}");
+        }
+    }
 }

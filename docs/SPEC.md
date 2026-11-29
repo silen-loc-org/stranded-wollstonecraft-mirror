@@ -48,23 +48,40 @@ interest: unmarked, a parting line, he walks off, and it counts as "left alone".
 
 ### 1.4 Fight
 
-| Move | Input | Duration | Hit frame | Reach | Damage |
-|---|---|---|---|---|---|
-| Jab | J / LMB | 0.36 s | 0.11 s | 1.25 m | 7 |
-| Cross | J during jab (after 0.08 s) | 0.46 s | 0.15 s | 1.30 m | 11 |
-| Kick | K / RMB | 0.70 s | 0.29 s | 1.75 m | 15 |
-| Throw | L / F, only within 1.5 m | 1.15 s | 0.62 s | 1.00 m | 26, knocks him down for 2.8 s |
-| Block | hold Space | – | – | – | blocks hits from the front (1 chip damage) |
-| *His* hook | AI, 65% | 1.30 s | 0.82 s | 1.45 m | 22 |
-| *His* jab | AI, 35% | 0.45 s | 0.12 s | 1.25 m | 6 |
+Every move runs **startup → active → recovery**. The numbers live in one
+table in `components.rs` (the `JAB`, `CROSS`, `KICK`, … constants, plus `DODGE` and `FEEL`); tuning feel means
+editing that table, not logic.
 
-- **Moves on the move:** a strike can be thrown while walking or running. Mara steps forward during the wind-up (jab 0.9, cross 1.2, kick 0.5, throw 0.4 m/s), then can drift 0.35 m/s while recovering.
+| Move | Input | Startup | Active | Recovery | Reach | Damage | Knockback | Chains into (in the cancel window) |
+|---|---|---|---|---|---|---|---|---|
+| Jab | J / LMB | 0.10 s | 0.05 s | 0.21 s | 1.25 m | 7 | 1.6 m/s | J → Cross, K → Kick, L → Throw |
+| Cross | J during a jab | 0.13 s | 0.05 s | 0.28 s | 1.30 m | 11 | 2.4 m/s | J → Jab, K → Kick, L → Throw |
+| Kick | K / RMB | 0.26 s | 0.07 s | 0.37 s | 1.75 m | 15 | 3.2 m/s | J → Jab |
+| Throw | L / F, only within 1.5 m | 0.58 s | 0.06 s | 0.51 s | 1.00 m | 26, knocks him down for 2.8 s | – | – |
+| Block | hold Space | – | – | – | – | blocks hits from the front (1 chip damage) | – | – |
+| Dodge | C / Left Alt | 0.36 s in all; invulnerable 0.02–0.26 s | | | ~1.1 m | – | – | any strike from 0.24 s |
+| *His* hook | AI, 65% | 0.80 s | 0.06 s | 0.44 s | 1.45 m | 22 | 3.0 m/s | – |
+| *His* jab | AI, 35% | 0.11 s | 0.05 s | 0.29 s | 1.25 m | 6 | 1.4 m/s | – |
+
+- **Input buffer** (`input.rs`): every press waits 0.15 s and is used as soon as the current move allows it. When several presses are waiting, the newest one that can be used wins and the older action presses are dropped, so mashing never leaves a queue behind.
+- **Hit window:** the strike is checked on every tick of its active window; the first contact counts.
+- **Cancel windows:**
+  - *Chain:* after contact (a hit or a block) the next strike can cancel the rest of the move after `cancel_on_hit` (jab 0.05 s, cross 0.07 s, kick 0.12 s). On a whiff it opens later, at `cancel_on_whiff` into the move (jab 0.24 s, cross 0.32 s, kick 0.55 s). Presses that aren't a chain wait for the move to end.
+  - *Defend:* a dodge, or a held block in a fight, cancels recovery after `defend_cancel` (jab 0, cross 0.03 s, kick 0.08 s, throw 0.2 s).
+- **Moves on the move:** a strike can be thrown while walking or running. Mara steps forward during startup and active (jab 0.9, cross 1.2, kick 0.5, throw 0.4 m/s), then can drift 0.35 m/s while recovering.
 - **Soft aim:** a strike started outside a fight turns her onto the nearest hittable man within 2.4 m and about 60° of where she is heading.
-- **Buffer:** one follow-up can be queued after the first 0.08 s of a move. J during a jab queues a cross; any other press queues that move.
 - **Fight footwork:** 1.4 m/s (0.6 m/s while blocking). She walks (backwards when retreating) above 0.6 m/s and keeps her guard otherwise.
-- **Telegraph:** before a hook he glows red (a red point light) and his **!** pulses for 0.77 s.
+- **Dodge:** a burst of 6 m/s that eases off to 0 over 0.36 s, in the direction she is steering (straight back with no direction). Works walking or fighting. Strikes that would land during the invulnerable window miss.
+- **Telegraph:** before a hook he glows red (a red point light) and his **!** pulses for 0.75 s.
   - **Block the hook:** he is staggered and open for 1.25 s; hits on him do ×1.3 damage.
-  - **Hit him during the wind-up:** counter hit, ×1.6 damage, his hook is cancelled, he is stunned for 0.8 s.
+  - **Dodge the hook:** he is staggered and open for 0.7 s.
+  - **Hit him during the wind-up:** counter hit, ×1.6 damage and ×1.5 knockback, his hook is cancelled, he is stunned for 0.8 s.
+- **Interrupts:** a hit on him cancels his quick jab (only a counter stops the hook). A hit on Mara cancels her strike or dodge and stuns her for 0.22 s.
+- **Hit feedback** (`feel.rs`, numbers in `FEEL`):
+  - *Hitstop:* the whole game freezes for 0.05–0.08 s on a hit, scaled by damage (counter 0.08 s, block 0.05 s). Presses made during it stay in the buffer.
+  - *Knockback:* the move's knockback is added to the target's `Mover::push` and decays at 9/s; a block still pushes Mara back 40%.
+  - *Camera shake:* trauma 0.15 (block) to 0.6 (counter), offset ∝ trauma², decaying in real time.
+  - *Flash:* a light and a spark on the front of the body that was hit, coloured by kind (hit, counter, on Mara, blocked, slipped), lasting 0.14 s of real time.
 - **Courage:** starts at 100. Each hit costs `damage × 1.15 + reputation × 0.04`. When it reaches 0 he **runs**.
 - **Health:** 100 each. He reaches 0 → **knockout**, and his body becomes an Avian ragdoll.
 - **Mara goes down** at 0 HP. Sequence: fall (0.6 s), stay down (2.2 s), get up (1.4 s). She returns to Walking at 45% HP.
@@ -111,17 +128,31 @@ Rewards appear as popups and in the HUD feed. Reputation is saved after every ch
 
 `Loading → Intro → Walking ⇄ Fighting → Downed → Walking … → NightSummary → (Enter) Walking`
 
-### 2.2 Per-frame order (`states::GameSet`, chained in `Update`)
+### 2.2 Tick order
 
-1. `Input`: keyboard/mouse → `Intent`; autoplay bot; `begin_night`
+Gameplay runs on a fixed **60 Hz tick** (`FixedUpdate`), so move timings and
+the input buffer don't depend on frame rate. Every character and ragdoll
+body has its `Transform` interpolated between ticks (Avian's
+`PhysicsInterpolationPlugin::interpolate_all`), so motion renders smoothly at
+any refresh rate. State changes apply at the end of the tick that asked for
+them (`FixedLast`), so a slow frame that runs two ticks never sees a stale
+state.
+
+Keys are read every frame in `PreUpdate` (`input::read_input`): held
+controls go to `Intent`, presses to `InputBuffer`.
+
+Fixed tick (`states::GameSet`, chained in `FixedUpdate`):
+
+1. `Input`: autoplay bot; `begin_night`
 2. `Movement`: Mara's control, the downed sequence, kinematic move-and-slide for every `Mover`, reaching home, footsteps
 3. `HarassTrigger`: encounter pacing
 4. `NpcAi`: pedestrians, harasser state machine, status timers, billboarding the **!**
 5. `CombatResolve`: attack timing, hit detection, blocks, counters, outcomes
 6. `CrowdReact`
 7. `Reputation`
-8. `Camera`
-9. `Ui`
+8. then the input buffer ages (`FixedUpdate`, after `Reputation`)
+
+Every frame (`Update`): hit feedback (`feel.rs`: hitstop, flashes), then `Camera` (follow + shake), then `Ui`.
 
 `PostUpdate` work:
 - The animation driver runs before `AnimationSystems`.
@@ -135,16 +166,17 @@ Rewards appear as popups and in the HUD feed. Reputation is saved after every ch
 | `Player`, `Npc { harasser }`, `Pedestrian`, `Harasser { kind, state, … }` | roles |
 | `Marked(Timer)` | valid opponent + red **!** |
 | `Health`, `Courage` | fight resources |
-| `Attack { kind, t, hit_frame, duration, resolved, queued }` | a move in progress |
+| `Attack { kind, t, resolved, contact }` | a move in progress; its phase and cancel windows come from `Move::spec()` |
+| `Dodge { t, dir, slipped }` | Mara's dodge in progress |
 | `Telegraph(Timer)` | wind-up window (counterable) |
 | `Blocking`, `Stunned(Timer)`, `Knockdown(f32)` | fight status |
-| `Mover { velocity, face }`, `BodyCollider` | kinematic movement |
+| `Mover { velocity, face, push }`, `BodyCollider` | kinematic movement; `push` is decaying knockback |
 | `Anim`, `Skeleton` | animation driver and bone map |
 | `Ragdoll`, `RagdollPart` | physics bodies after a knockout |
 
 ### 2.4 Messages
 
-`Say`, `Popup`, `Sfx`, `RepEvent`, `FightOutcome`, `MakeRagdoll`.
+`Say`, `Popup`, `Sfx`, `RepEvent`, `FightOutcome`, `MakeRagdoll`, `Impact` (hit feedback).
 
 ### 2.5 Plugins and crates
 
@@ -176,9 +208,9 @@ Rewards appear as popups and in the HUD feed. Reputation is saved after every ch
 - **Clothes:** body faces assigned by dominant bone to skin, top, pants or shoes. Each garment is smoothed (hides anatomy) and inflated.
 - **Eyes:** spheres placed from MPFB's eye helpers.
 - **Hair:** about 400 cards rooted on the scalp, draped around a head sphere, with bangs that stop above the brows.
-- **Animations:** 17 clips authored in character space by `animlib.py`. These are stand-ins for mocap:
+- **Animations:** 18 clips authored in character space by `animlib.py`. These are stand-ins for mocap:
   - Idle, Walk, Run, FightIdle
-  - Jab, Cross, Kick, Throw, Block, Hook
+  - Jab, Cross, Kick, Throw, Block, Hook, Dodge
   - Hit, Stagger, Fall, Down, GetUp
   - Taunt, Talk
 - **Materials:** tagged `wollstonecraft::SkinSurface` / `wollstonecraft::HairSurface`.
@@ -260,6 +292,7 @@ Rewards appear as popups and in the HUD feed. Reputation is saved after every ch
 | Kick | K / RMB |
 | Throw (close range) | L / F |
 | Block | Space (hold) |
+| Dodge | C / Left Alt |
 | Start / again | Enter |
 | Screenshot | F12 |
 
@@ -270,7 +303,8 @@ Rewards appear as popups and in the HUD feed. Reputation is saved after every ch
 | `--forward` | forward renderer with MSAA (see §4) |
 | `--autoplay` | the bot plays the night |
 | `--bot-passive` | the bot doesn't fight back (QA for the downed path) |
-| `--shots DIR` | save a screenshot every 3 s and at key events |
+| `--bot-defend` | the bot only blocks and dodges (QA for defence) |
+| `--shots DIR` | save a screenshot every 3 s and at key events (state changes, outcomes, the first 6 impacts) |
 | `--exit-after SECS` | quit after this many seconds |
 | `--seed N` | fixed random seed |
 | `--physics-debug` | draw Avian collider gizmos |
@@ -287,6 +321,8 @@ Each item was verified with the autoplay bot and its screenshots (`mise run demo
 - [x] Confront → backs down (+6) / squares up → fight
 - [x] Strike first → fight
 - [x] Fight: combos, kick, throw (knockdown), telegraphed hook, block → open, counter hit
+- [x] Input buffer, chain and defend cancels, hitstop, knockback, camera shake, impact flash
+- [x] Dodge slips the hook (`--bot-defend`)
 - [x] Outcomes: knockout → Avian ragdoll (+15), he runs (+10), untouched bonus (+10)
 - [x] Mara goes down → he gloats, she gets up, re-confronts, fights again
 - [x] Crowd gathers, calls out, cheers on a win and disperses

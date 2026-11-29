@@ -121,6 +121,6 @@ pub fn plugin(app: &mut App) {
     app.add_message::<RepEvent>()
         .init_resource::<NightStats>()
         .add_systems(Startup, load)
-        .add_systems(Update, apply_rewards.in_set(GameSet::Reputation))
+        .add_systems(FixedUpdate, apply_rewards.in_set(GameSet::Reputation))
         .add_systems(OnEnter(GameState::NightSummary), night_finished);
 }
