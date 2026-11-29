@@ -1,0 +1,32 @@
+[package]
+name = "wollstonecraft"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.97"
+
+[dependencies]
+# Bevy without its built-in audio (bevy_kira_audio replaces it).
+bevy = { version = "0.20.1", default-features = false, features = ["3d", "ui", "bevy_gizmos", "png", "jpeg", "ktx2", "zstd_rust", "tonemapping_luts", "bevy_post_process", "bevy_anti_alias"] }
+avian3d = "0.8.0"
+bevy_kira_audio = { version = "0.27.1", default-features = false, features = ["wav"] }
+bevy_skein = { version = "0.7.0", default-features = false }
+serde = { version = "1", features = ["derive"] }
+ron = "0.11"
+
+[features]
+# `cargo run --features dev` for fast incremental builds (dynamic linking).
+dev = ["bevy/dynamic_linking"]
+# Serve the Bevy type registry over BRP so the Skein Blender add-on can list
+# wollstonecraft::* components in Blender's UI ("Fetch Bevy registry"). Run the game with
+# this feature, then fetch from Blender.
+blender-link = ["bevy_skein/brp", "bevy_skein/presets"]
+
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3
+
+[profile.release]
+codegen-units = 1
+lto = "thin"

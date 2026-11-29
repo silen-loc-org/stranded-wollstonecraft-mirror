@@ -1,0 +1,82 @@
+# Wollstonecraft: toolchain + tasks.
+#
+#   mise install          # Rust + Python
+#   mise run play         # build and play
+#
+# Generated assets (assets/models, assets/audio, assets/textures) are
+# committed, so a fresh clone plays without Blender. Blender is only needed
+# to regenerate assets: `mise run setup:blender`, then `mise run assets`.
+
+[tools]
+rust = { version = "1.100.0", components = "rustfmt,clippy" }
+python = "3.13"
+
+# ---------------------------------------------------------------- play
+
+[tasks.play]
+description = "Build (release) and play"
+run = "cargo run --release"
+
+[tasks."play:forward"]
+description = "Play with the forward renderer: MSAA, alpha-to-coverage hair, no SSR"
+run = "cargo run --release -- --forward"
+
+[tasks.dev]
+description = "Fast-iteration debug build (dynamic linking)"
+run = "cargo run --features dev"
+
+[tasks.demo]
+description = "Bot plays a whole night; screenshots in ./screenshots"
+run = "cargo run --release -- --autoplay --shots screenshots --exit-after 170"
+
+[tasks.check]
+description = "Format check + clippy + build"
+run = ["cargo fmt --check", "cargo clippy --all-targets", "cargo build"]
+
+[tasks."blender-link"]
+description = "Run with BRP on so the Skein add-on in Blender can fetch the component registry"
+run = "cargo run --features blender-link"
+
+# ---------------------------------------------------------------- asset pipeline
+
+[tasks."setup:blender"]
+description = "Install the MPFB and Skein add-ons into your Blender (needs Blender >= 5.0 on PATH)"
+run = """
+#!/usr/bin/env bash
+set -euo pipefail
+command -v "${BLENDER:-blender}" >/dev/null || { echo "Blender not found. Install Blender 5.x or set BLENDER=/path/to/blender"; exit 1; }
+B="${BLENDER:-blender}"
+"$B" -b --online-mode -c extension sync
+"$B" -b --online-mode -c extension install mpfb --enable
+mkdir -p .cache
+curl -sfL -o .cache/bevy_skein.zip https://bevyskein.dev/releases/bevy_skein-0.1.16.zip
+"$B" -b -c extension install-file -r user_default --enable .cache/bevy_skein.zip
+"""
+
+[tasks."assets:textures"]
+description = "Fetch CC0 PBR textures from Poly Haven"
+run = "python3 tools/fetch_textures.py"
+
+[tasks."assets:audio"]
+description = "Synthesize placeholder sound effects"
+run = "python3 tools/gen_audio.py"
+
+[tasks."assets:characters"]
+description = "MPFB humans + rig + clothes + hair + animations -> assets/models/*.glb"
+run = '"${BLENDER:-blender}" -b --python tools/blender/build_characters.py'
+
+[tasks."assets:street"]
+description = "Kestrel Avenue -> assets/models/kestrel_avenue.glb"
+depends = ["assets:textures"]
+run = '"${BLENDER:-blender}" -b --python tools/blender/build_street.py'
+
+[tasks.assets]
+description = "Regenerate every asset (needs Blender + setup:blender)"
+depends = ["assets:textures", "assets:audio", "assets:characters", "assets:street"]
+
+[tasks.preview]
+description = "Render Mara's animation contact sheet to screenshots/mara_poses.png"
+run = """
+mkdir -p screenshots
+"${BLENDER:-blender}" -b art/mara.blend --python tools/blender/preview_poses.py -- "$PWD/screenshots/mara_poses.png"
+"""
