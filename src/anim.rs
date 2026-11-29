@@ -172,19 +172,24 @@ impl Anim {
         }
     }
 
-    /// Switch to `clip` (no-op if it is already playing).
+    /// Switch to `clip` (no-op if it is already playing). A new clip starts at
+    /// normal speed; set `speed` afterwards to change it.
     pub fn play(&mut self, clip: Clip) {
         if self.want != clip {
             self.want = clip;
             self.elapsed = 0.0;
+            self.speed = 1.0;
         }
     }
 
-    /// Start `clip` from the beginning even if it is already playing.
+    /// Start `clip` from the beginning, at normal speed, even if it is
+    /// already playing. Moves are timed against speed 1, so a strike never
+    /// inherits the walk or run playback rate.
     pub fn replay(&mut self, clip: Clip) {
         self.want = clip;
         self.restart = true;
         self.elapsed = 0.0;
+        self.speed = 1.0;
     }
 
     /// Still inside a hit flinch (don't override it with locomotion).

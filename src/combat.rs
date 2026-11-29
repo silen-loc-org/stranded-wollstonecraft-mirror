@@ -93,13 +93,7 @@ fn combat_resolve(
                     .shape_intersections(&Collider::sphere(0.5), centre, Quat::IDENTITY, &filter)
                     .into_iter()
                     .filter_map(|c| collider_of.get(c).ok().map(|o| o.body))
-                    .find(|b| {
-                        harassers.get(*b).is_ok_and(|(_, h, ..)| {
-                            h.active()
-                                && h.state != HState::Lurking
-                                && h.state != HState::Approaching
-                        })
-                    });
+                    .find(|b| harassers.get(*b).is_ok_and(|(_, h, ..)| h.hittable()));
                 if let Some(target) = target {
                     hits.push((e, target, attack.kind, fwd));
                 }

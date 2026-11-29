@@ -59,6 +59,9 @@ pub struct MoveSpec {
     pub hit_frame: f32,
     pub reach: f32,
     pub damage: f32,
+    /// Forward step speed (m/s) during the wind-up, so a strike carries weight
+    /// and momentum instead of planting her dead still.
+    pub step: f32,
     pub clip: crate::anim::Clip,
 }
 
@@ -71,6 +74,7 @@ impl Move {
                 hit_frame: 0.11,
                 reach: 1.25,
                 damage: 7.0,
+                step: 0.9,
                 clip: Clip::Jab,
             },
             Move::Cross => MoveSpec {
@@ -78,6 +82,7 @@ impl Move {
                 hit_frame: 0.15,
                 reach: 1.3,
                 damage: 11.0,
+                step: 1.2,
                 clip: Clip::Cross,
             },
             Move::Kick => MoveSpec {
@@ -85,6 +90,7 @@ impl Move {
                 hit_frame: 0.29,
                 reach: 1.75,
                 damage: 15.0,
+                step: 0.5,
                 clip: Clip::Kick,
             },
             Move::Throw => MoveSpec {
@@ -92,6 +98,7 @@ impl Move {
                 hit_frame: 0.62,
                 reach: 1.0,
                 damage: 26.0,
+                step: 0.4,
                 clip: Clip::Throw,
             },
             Move::Hook => MoveSpec {
@@ -99,6 +106,7 @@ impl Move {
                 hit_frame: 0.82,
                 reach: 1.45,
                 damage: 22.0,
+                step: 0.6,
                 clip: Clip::Hook,
             },
             Move::ThugJab => MoveSpec {
@@ -106,6 +114,7 @@ impl Move {
                 hit_frame: 0.12,
                 reach: 1.25,
                 damage: 6.0,
+                step: 0.6,
                 clip: Clip::Jab,
             },
         }
