@@ -21,7 +21,7 @@ WALK ──► ENCOUNTER ──► CHOICE ──► RESOLVE ──► REWARD ─
 
 | Step | Rule | Code |
 |---|---|---|
-| Walk | Mara walks 1.7 m/s (run 3.9 m/s) down the street (−Z). Pedestrians walk both ways. | `player::player_control`, `npc::walk_pedestrians` |
+| Walk | Mara walks 1.7 m/s (run 3.9 m/s) down the street (−Z), accelerating at 14 m/s² and stopping at 22 m/s². Pedestrians walk both ways. | `player::player_control`, `npc::walk_pedestrians` |
 | Encounter | A man harasses her in one of 3 ways, then gets a red **!** (`Marked`) and becomes a valid opponent. | `npc::harass_trigger`, `npc::harasser_ai` |
 | Choice | Ignore (walk on), Confront (**E**, within 4 m), or Strike first (any attack that hits him). | `npc::harasser_ai`, `combat::combat_resolve` |
 | Resolve | Fight ends in knockout, he runs, or Mara goes down. | `combat::combat_resolve`, `player::downed_sequence` |
@@ -58,6 +58,10 @@ interest: unmarked, a parting line, he walks off, and it counts as "left alone".
 | *His* hook | AI, 65% | 1.30 s | 0.82 s | 1.45 m | 22 |
 | *His* jab | AI, 35% | 0.45 s | 0.12 s | 1.25 m | 6 |
 
+- **Moves on the move:** a strike can be thrown while walking or running. Mara steps forward during the wind-up (jab 0.9, cross 1.2, kick 0.5, throw 0.4 m/s), then can drift 0.35 m/s while recovering.
+- **Soft aim:** a strike started outside a fight turns her onto the nearest hittable man within 2.4 m and about 60° of where she is heading.
+- **Buffer:** one follow-up can be queued after the first 0.08 s of a move. J during a jab queues a cross; any other press queues that move.
+- **Fight footwork:** 1.4 m/s (0.6 m/s while blocking). She walks (backwards when retreating) above 0.6 m/s and keeps her guard otherwise.
 - **Telegraph:** before a hook he glows red (a red point light) and his **!** pulses for 0.77 s.
   - **Block the hook:** he is staggered and open for 1.25 s; hits on him do ×1.3 damage.
   - **Hit him during the wind-up:** counter hit, ×1.6 damage, his hook is cancelled, he is stunned for 0.8 s.

@@ -9,7 +9,7 @@ use crate::{
     anim::{Anim, CharacterLibrary, Clip, ModelId, spawn_character},
     components::*,
     level::LevelMarkers,
-    npc::{EncounterPlan, Fight},
+    npc::{EncounterPlan, Fight, Harasser},
     ragdoll::RagdollPart,
     reputation::NightStats,
     states::{GameSet, GameState, on_street},
@@ -124,8 +124,30 @@ pub fn begin_night(
     next.set(GameState::Walking);
 }
 
+/// How fast Mara reaches the speed she wants (m/s²): quick to start, quicker
+/// to stop, so she has some weight without feeling sluggish.
+const ACCEL: f32 = 14.0;
+const DECEL: f32 = 22.0;
+/// Speeds while fighting: shuffling with the guard up, and walking.
+const BLOCK_SPEED: f32 = 0.6;
+const FIGHT_SPEED: f32 = 1.4;
+/// Drift the player can still steer with while recovering from a strike.
+const RECOVERY_DRIFT: f32 = 0.35;
+/// A strike thrown with a hittable man this close, and roughly ahead,
+/// turns her onto him so that strikes on the move land where intended.
+const AIM_RANGE: f32 = 2.4;
+/// Cosine of the half-angle of that cone (about 60°).
+const AIM_COS: f32 = 0.5;
+/// Walk clip speed (m/s) at playback speed 1, used to keep the feet planted.
+const WALK_CLIP_SPEED: f32 = 1.45;
+const RUN_CLIP_SPEED: f32 = 3.4;
+
 /// Mara's steering, facing and moves.
-#[allow(clippy::type_complexity)]
+///
+/// Moves are decided first: a strike started this frame owns the animation
+/// and the movement, even though its `Attack` component only lands when the
+/// commands are applied.
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
 fn player_control(
     mut commands: Commands,
     time: Res<Time>,
@@ -146,6 +168,7 @@ fn player_control(
         With<Player>,
     >,
     others: Query<&Transform, Without<Player>>,
+    harassers: Query<(&Transform, &Harasser), Without<Player>>,
     mut sfx: MessageWriter<Sfx>,
 ) {
     let Ok((e, t, mut mover, mut anim, mut attack, stunned, blocking, mut health)) =
@@ -153,43 +176,17 @@ fn player_control(
     else {
         return;
     };
-    let fighting = *state.get() == GameState::Fighting;
-    let busy = attack.is_some() || stunned.is_some() || *state.get() == GameState::Downed;
+    let dt = time.delta_secs();
+    let game = *state.get();
+    let fighting = game == GameState::Fighting;
+    let downed = game == GameState::Downed;
     let opponent = fight.opponent.and_then(|o| others.get(o).ok());
-
-    // Blocking (fights only).
-    let wants_block = fighting && intent.block && !busy;
-    if wants_block && blocking.is_none() {
-        commands.entity(e).insert(Blocking);
-    } else if !wants_block && blocking.is_some() {
-        commands.entity(e).remove::<Blocking>();
-    }
-
-    // Movement: forward is down the street (-Z).
+    // Forward is down the street (-Z).
     let dir = Vec3::new(intent.mv.x, 0.0, -intent.mv.y);
-    let speed = if busy {
-        0.0
-    } else if wants_block {
-        0.6
-    } else if fighting {
-        1.4
-    } else if intent.run {
-        RUN_SPEED
-    } else {
-        WALK_SPEED
-    };
-    mover.velocity = dir * speed;
-    mover.face = match opponent {
-        Some(o) if fighting => Some(yaw_of(o.translation - t.translation)),
-        _ if dir.length_squared() > 0.01 && !busy => Some(yaw_of(dir)),
-        _ => None,
-    };
+    let moving = dir.length_squared() > 0.01;
+    let fwd = forward_of(t);
 
-    if *state.get() == GameState::Walking && health.hp < health.max {
-        health.hp = (health.hp + 4.0 * time.delta_secs()).min(health.max);
-    }
-
-    // Moves. Jab twice for jab -> cross.
+    // ---- Moves ----
     let wanted = if intent.jab {
         Some(Move::Jab)
     } else if intent.kick {
@@ -200,12 +197,14 @@ fn player_control(
     } else {
         None
     };
+    let mut started = None;
     if let Some(m) = wanted
         && stunned.is_none()
-        && *state.get() != GameState::Downed
+        && !downed
     {
         match attack.as_deref_mut() {
             None => {
+                started = Some(m);
                 commands
                     .entity(e)
                     .insert(Attack::new(m))
@@ -213,35 +212,119 @@ fn player_control(
                 anim.replay(m.spec().clip);
                 sfx.write(Sfx::Swing);
             }
-            Some(a)
-                if a.kind == Move::Jab && m == Move::Jab && a.t > 0.08 && a.queued.is_none() =>
-            {
-                a.queued = Some(Move::Cross);
+            // Buffer one follow-up. Jab twice for jab -> cross; anything
+            // else chains as pressed once the current move ends.
+            Some(a) if a.queued.is_none() && a.t > 0.08 => {
+                a.queued = Some(if a.kind == Move::Jab && m == Move::Jab {
+                    Move::Cross
+                } else {
+                    m
+                });
             }
             _ => {}
         }
     }
+    let attack = attack.as_deref();
+    let busy = started.is_some() || attack.is_some() || stunned.is_some() || downed;
 
-    // Locomotion clips when not mid-move.
-    if !busy && !anim.flinching() {
-        let v = mover.velocity.length();
+    // Soft aim: turn a new strike onto the nearest hittable man ahead.
+    let aim = started.and_then(|_| {
         if fighting {
-            anim.play(if wants_block {
-                Clip::Block
-            } else {
-                Clip::FightIdle
-            });
-            anim.speed = 1.0;
-        } else if v < 0.1 {
-            anim.play(Clip::Idle);
-            anim.speed = 1.0;
-        } else if v < 2.6 {
-            anim.play(Clip::Walk);
-            anim.speed = v / 1.45;
-        } else {
-            anim.play(Clip::Run);
-            anim.speed = v / 3.4;
+            return opponent.map(|o| yaw_of(o.translation - t.translation));
         }
+        let look = if moving { dir.normalize() } else { fwd };
+        harassers
+            .iter()
+            .filter(|(_, h)| h.hittable())
+            .filter_map(|(ht, _)| {
+                let to = (ht.translation - t.translation).with_y(0.0);
+                let d = to.length();
+                (d > 1e-3 && d < AIM_RANGE && look.dot(to / d) > AIM_COS).then_some((d, to))
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|(_, to)| yaw_of(to))
+    });
+
+    // ---- Blocking (fights only) ----
+    let wants_block = fighting && intent.block && !busy;
+    if wants_block && blocking.is_none() {
+        commands.entity(e).insert(Blocking);
+    } else if !wants_block && blocking.is_some() {
+        commands.entity(e).remove::<Blocking>();
+    }
+
+    // ---- Movement ----
+    let target = if downed || stunned.is_some() {
+        Vec3::ZERO
+    } else if let Some(m) = started {
+        // Step into a new strike along where it is aimed.
+        let along = aim.map_or(fwd, |y| Vec3::new(y.sin(), 0.0, y.cos()));
+        along * m.spec().step
+    } else if let Some(a) = attack {
+        if a.t < a.hit_frame {
+            fwd * a.kind.spec().step
+        } else {
+            dir * RECOVERY_DRIFT
+        }
+    } else {
+        let speed = if wants_block {
+            BLOCK_SPEED
+        } else if fighting {
+            FIGHT_SPEED
+        } else if intent.run {
+            RUN_SPEED
+        } else {
+            WALK_SPEED
+        };
+        dir * speed
+    };
+    let rate = if target.length_squared() > mover.velocity.length_squared() {
+        ACCEL
+    } else {
+        DECEL
+    };
+    mover.velocity = mover.velocity.move_towards(target, rate * dt);
+
+    mover.face = match opponent {
+        Some(o) if fighting => Some(yaw_of(o.translation - t.translation)),
+        _ if started.is_some() => aim.or(mover.face),
+        // Hold the heading through a move or a stagger.
+        _ if busy => mover.face,
+        _ if moving => Some(yaw_of(dir)),
+        _ => None,
+    };
+
+    if game == GameState::Walking && health.hp < health.max {
+        health.hp = (health.hp + 4.0 * dt).min(health.max);
+    }
+
+    // ---- Locomotion clips when not mid-move ----
+    if busy || anim.flinching() {
+        return;
+    }
+    let v = mover.velocity.length();
+    if fighting {
+        if wants_block {
+            anim.play(Clip::Block);
+            anim.speed = 1.0;
+        } else if v > 0.6 {
+            // Real steps: walk, backwards when retreating, guard otherwise.
+            anim.play(Clip::Walk);
+            let back = mover.velocity.dot(fwd) < -0.3 * v;
+            anim.speed = v / WALK_CLIP_SPEED * if back { -1.0 } else { 1.0 };
+        } else {
+            anim.play(Clip::FightIdle);
+            anim.speed = 1.0;
+        }
+    } else if v < 0.1 {
+        anim.play(Clip::Idle);
+        anim.speed = 1.0;
+    } else if v < 2.6 {
+        anim.play(Clip::Walk);
+        anim.speed = v / WALK_CLIP_SPEED;
+    } else {
+        anim.play(Clip::Run);
+        anim.speed = v / RUN_CLIP_SPEED;
     }
 }
 

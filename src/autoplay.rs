@@ -91,15 +91,15 @@ fn drive(
                         intent.confront = bot.state_t > 1.5;
                     }
                     1 => {
-                        // Strike first: close in and jab.
+                        // Strike first: walk at him and jab on the move.
                         let dir = (t.translation - p.translation).with_y(0.0);
-                        if dir.length() > 1.1 {
-                            let n = dir.normalize();
-                            intent.mv = Vec2::new(n.x, -n.z);
+                        let n = dir.normalize_or_zero();
+                        intent.mv = if dir.length() > 1.0 {
+                            Vec2::new(n.x, -n.z)
                         } else {
-                            intent.mv = Vec2::ZERO;
-                            intent.jab = true;
-                        }
+                            Vec2::ZERO
+                        };
+                        intent.jab = dir.length() < 1.6;
                     }
                     2 => {
                         // Ignore: keep walking (step round a blocker via the road side).

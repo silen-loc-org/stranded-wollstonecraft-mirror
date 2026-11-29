@@ -63,6 +63,11 @@ impl Harasser {
             HState::Leaving | HState::Fleeing | HState::KnockedOut
         )
     }
+
+    /// Mara's strikes can land on him (he has engaged her and is still in it).
+    pub fn hittable(&self) -> bool {
+        self.active() && !matches!(self.state, HState::Lurking | HState::Approaching)
+    }
 }
 
 #[derive(Component)]
