@@ -17,6 +17,10 @@ python = "3.13"
 description = "Build (release) and play"
 run = "cargo run --release"
 
+[tasks.start]
+description = "Start the game (alias of play)"
+run = "mise run play"
+
 [tasks."play:forward"]
 description = "Play with the forward renderer: MSAA, alpha-to-coverage hair, no SSR"
 run = "cargo run --release -- --forward"
