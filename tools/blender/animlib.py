@@ -291,6 +291,12 @@ def clips():
     idle_a = dict(STAND, spine={"bend": 1})
     idle_b = dict(STAND, hips_loc=(0, 0, 0.005), spine={"bend": -2, "side": 1.5}, head={"twist": 5})
     bounce = dict(GUARD, hips_loc=(0, 0, -0.08))
+    # Slip: drop the hips, bend the knees and roll the torso off the line,
+    # hands tight to the head.
+    slip = dict(block, hips_loc=(0, 0, -0.17), hips_rot={"twist": 8},
+                spine={"twist": -10, "bend": 26, "side": 14}, head={"bend": 12, "side": 8},
+                leg_l=((0.38, 0.14, -1), (-0.12, 0.1, -1)),
+                leg_r=((0.1, 0.16, -1), (-0.38, 0.1, -1)))
 
     return {
         "Idle": ([(0, idle_a), (1.6, idle_b), (3.2, idle_a)], True),
@@ -307,6 +313,7 @@ def clips():
         "Hook": ([(0, GUARD), (0.5, wind), (0.65, wind), (0.82, hook), (0.95, hook),
                   (1.3, GUARD)], False),
         "Hit": ([(0, GUARD), (0.07, hit), (0.2, hit), (0.45, GUARD)], False),
+        "Dodge": ([(0, GUARD), (0.07, slip), (0.24, slip), (0.36, GUARD)], False),
         "Stagger": ([(0, GUARD), (0.15, stagger), (0.9, stagger), (1.2, GUARD)], False),
         "Fall": ([(0, hit), (0.25, fall_mid), (0.6, down)], False),
         "Down": ([(0, down), (1.5, dict(down, spine={"bend": -2})), (3.0, down)], True),

@@ -217,7 +217,7 @@ fn setup(mut commands: Commands) {
             text("Kestrel Avenue, 11:40 pm. Rain. Home is 260 metres away.", 20.0, DIM),
             (IntroRep, text("", 18.0, TEAL)),
             text(
-                "WASD walk  |  Shift run  |  E confront  |  J / LMB jab (twice: cross)\nK / RMB kick  |  L / F throw (close)  |  Space block\nHe glows red before a big hook: block it, or hit him during the wind-up.",
+                "WASD walk  |  Shift run  |  E confront  |  J / LMB jab (twice: cross)\nK / RMB kick  |  L / F throw (close)  |  Space block  |  C / Alt dodge\nHe glows red before a big hook: block it, dodge it, or hit him during the wind-up.",
                 15.0,
                 DIM
             ),
@@ -403,7 +403,7 @@ fn update_hud(
     let prompt = match s {
         GameState::Walking if near => "[E] Confront     [J] Strike first     or keep walking",
         GameState::Fighting => {
-            "[J] jab/cross  [K] kick  [L] throw  [Space] block  |  red glow = hook coming"
+            "[J] jab/cross  [K] kick  [L] throw  [Space] block  [C] dodge  |  red glow = hook coming"
         }
         _ => "",
     };

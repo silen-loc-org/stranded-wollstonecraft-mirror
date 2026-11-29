@@ -8,8 +8,9 @@ use bevy::prelude::*;
 use crate::{
     anim::{Anim, CharacterLibrary, Clip, ModelId, spawn_character},
     components::*,
+    input::InputBuffer,
     level::{LevelMarkers, SIDEWALK_X, WALL_X},
-    player::{Intent, spawn_body_collider},
+    player::spawn_body_collider,
     reputation::{NightStats, RepEvent, Reputation},
     states::{GameSet, GameState, on_street},
 };
@@ -313,7 +314,7 @@ fn harass_trigger(
 fn harasser_ai(
     mut commands: Commands,
     time: Res<Time>,
-    intent: Res<Intent>,
+    mut buffer: ResMut<InputBuffer>,
     state: Res<State<GameState>>,
     mut next: ResMut<NextState<GameState>>,
     mut fight: ResMut<Fight>,
@@ -442,7 +443,7 @@ fn harasser_ai(
                     speak(&mut h, lines(kind), &mut rng);
                 }
                 // Confront (E).
-                if intent.confront && dist < 4.0 && game == GameState::Walking {
+                if dist < 4.0 && game == GameState::Walking && buffer.take(Press::Confront) {
                     let chance = (0.3 + rep.0 as f32 * 0.005).clamp(0.3, 0.85);
                     if rng.chance(chance) {
                         speak(&mut h, &LINES_BACK_DOWN, &mut rng);
@@ -466,7 +467,7 @@ fn harasser_ai(
                 mover.face = Some(yaw_of(flat_dir));
                 anim.play(Clip::Taunt);
                 if game == GameState::Walking {
-                    if intent.confront && dist < 4.0 {
+                    if dist < 4.0 && buffer.take(Press::Confront) {
                         speak(&mut h, &LINES_SQUARE_UP, &mut rng);
                         start_fight(&mut fight, &mut next, e, &mut h);
                     } else if dist > 22.0 {
@@ -563,7 +564,7 @@ fn harasser_ai(
                             .entity(e)
                             .add_child(glow)
                             .insert(Telegraph(Timer::from_seconds(
-                                m.spec().hit_frame - 0.05,
+                                m.spec().startup - 0.05,
                                 TimerMode::Once,
                             )));
                         h.glow = Some(glow);
@@ -774,22 +775,22 @@ pub fn plugin(app: &mut App) {
         .insert_resource(Rng::new(1147))
         .add_systems(Startup, setup_marker_assets)
         .add_systems(
-            Update,
+            FixedUpdate,
             harass_trigger
                 .in_set(GameSet::HarassTrigger)
                 .run_if(in_state(GameState::Walking)),
         )
         .add_systems(
-            Update,
+            FixedUpdate,
             (
                 spawn_pedestrians,
                 walk_pedestrians,
                 harasser_ai,
                 tick_status,
-                billboard_markers,
             )
                 .chain()
                 .in_set(GameSet::NpcAi)
                 .run_if(on_street),
-        );
+        )
+        .add_systems(Update, billboard_markers.run_if(on_street));
 }

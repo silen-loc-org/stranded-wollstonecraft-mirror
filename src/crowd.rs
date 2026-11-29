@@ -166,7 +166,7 @@ fn crowd_react(
 
 pub fn plugin(app: &mut App) {
     app.add_systems(
-        Update,
+        FixedUpdate,
         crowd_react.in_set(GameSet::CrowdReact).run_if(on_street),
     );
 }

@@ -12,9 +12,9 @@ use bevy::{
 use crate::{
     Settings,
     components::*,
+    input::{InputBuffer, Intent},
     level::SIDEWALK_X,
     npc::{Fight, HState, Harasser},
-    player::Intent,
     states::{GameSet, GameState},
 };
 
@@ -26,7 +26,18 @@ struct Bot {
     attack_t: f32,
     combo: usize,
     telegraphs_seen: u32,
-    countering: bool,
+    /// How this telegraphed hook is answered: block, counter or dodge.
+    answer: Answer,
+    dodged: bool,
+}
+
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+enum Answer {
+    #[default]
+    None,
+    Block,
+    Counter,
+    Dodge,
 }
 
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
@@ -36,16 +47,23 @@ fn drive(
     state: Res<State<GameState>>,
     fight: Res<Fight>,
     mut intent: ResMut<Intent>,
+    mut buffer: ResMut<InputBuffer>,
     mut bot: Local<Bot>,
     player: Query<&Transform, With<Player>>,
     harassers: Query<
-        (Entity, &Transform, &Harasser, Has<Telegraph>, Has<Stunned>),
+        (Entity, &Transform, &Harasser, Option<&Attack>, Has<Stunned>),
         Without<Player>,
     >,
 ) {
     if !settings.autoplay {
         return;
     }
+    *intent = Intent::default();
+    let mut press = |p: Press, when: bool| {
+        if when {
+            buffer.push(p);
+        }
+    };
     let s = *state.get();
     if bot.last_state != Some(s) {
         bot.last_state = Some(s);
@@ -53,10 +71,11 @@ fn drive(
     }
     bot.state_t += time.delta_secs();
     match s {
-        GameState::Intro => intent.start = bot.state_t > 2.0,
-        GameState::NightSummary => {
-            intent.start = bot.state_t > 6.0 && settings.exit_after.is_none()
-        }
+        GameState::Intro => press(Press::Start, bot.state_t > 2.0),
+        GameState::NightSummary => press(
+            Press::Start,
+            bot.state_t > 6.0 && settings.exit_after.is_none(),
+        ),
         GameState::Walking => {
             let Ok(p) = player.single() else { return };
             intent.mv = Vec2::new(
@@ -74,7 +93,7 @@ fn drive(
                     continue;
                 }
                 if h.state == HState::Gloating {
-                    intent.confront = true;
+                    press(Press::Confront, true);
                     continue;
                 }
                 let idx = match bot.handled.iter().position(|x| *x == e) {
@@ -88,7 +107,7 @@ fn drive(
                     0 => {
                         // Confront: stop, face him, press E.
                         intent.mv = Vec2::ZERO;
-                        intent.confront = bot.state_t > 1.5;
+                        press(Press::Confront, bot.state_t > 1.5);
                     }
                     1 => {
                         // Strike first: walk at him and jab on the move.
@@ -99,7 +118,7 @@ fn drive(
                         } else {
                             Vec2::ZERO
                         };
-                        intent.jab = dir.length() < 1.6;
+                        press(Press::Jab, dir.length() < 1.6);
                     }
                     2 => {
                         // Ignore: keep walking (step round a blocker via the road side).
@@ -110,7 +129,7 @@ fn drive(
                     }
                     _ => {
                         intent.mv = Vec2::ZERO;
-                        intent.confront = bot.state_t > 1.0;
+                        press(Press::Confront, bot.state_t > 1.0);
                     }
                 }
             }
@@ -118,7 +137,7 @@ fn drive(
         GameState::Fighting if settings.bot_passive => {}
         GameState::Fighting => {
             let Ok(p) = player.single() else { return };
-            let Some((_, t, _, telegraph, stunned)) =
+            let Some((_, t, _, his_attack, stunned)) =
                 fight.opponent.and_then(|o| harassers.get(o).ok())
             else {
                 return;
@@ -126,30 +145,62 @@ fn drive(
             let dir = (t.translation - p.translation).with_y(0.0);
             let dist = dir.length();
             bot.attack_t -= time.delta_secs();
-            if telegraph {
-                if !bot.countering {
+            // His hook, from the wind-up until it has landed or missed.
+            let hook = his_attack.filter(|a| a.kind == Move::Hook && a.phase() <= Phase::Active);
+            if let Some(hook) = hook {
+                // Answer each hook a different way: block, counter, dodge.
+                // A defending bot (--bot-defend) never counters.
+                if bot.answer == Answer::None {
                     bot.telegraphs_seen += 1;
-                    bot.countering = bot.telegraphs_seen.is_multiple_of(2);
+                    bot.dodged = false;
+                    bot.answer = match (settings.bot_defend, bot.telegraphs_seen % 3) {
+                        (true, n) if n % 2 == 0 => Answer::Block,
+                        (true, _) => Answer::Dodge,
+                        (_, 0) => Answer::Block,
+                        (_, 1) => Answer::Counter,
+                        _ => Answer::Dodge,
+                    };
                 }
-                if bot.countering {
-                    intent.jab = bot.attack_t <= 0.0;
-                    bot.attack_t = 0.3;
-                } else {
-                    intent.block = true;
+                match bot.answer {
+                    // Counter only during the telegraph (the wind-up).
+                    Answer::Counter => {
+                        if bot.attack_t <= 0.0 && hook.t < hook.spec().startup - 0.05 {
+                            press(Press::Jab, true);
+                            bot.attack_t = 0.3;
+                        }
+                    }
+                    Answer::Dodge => {
+                        // Step sideways just before it lands.
+                        if hook.t > 0.62 && !bot.dodged {
+                            let n = dir.normalize_or_zero();
+                            intent.mv = Vec2::new(-n.z, -n.x);
+                            press(Press::Dodge, true);
+                            bot.dodged = true;
+                        }
+                    }
+                    _ => intent.block = true,
                 }
                 return;
             }
-            bot.countering = false;
+            bot.answer = Answer::None;
+            if settings.bot_defend {
+                // Hold the guard up against his quick jabs too.
+                intent.block = his_attack.is_some();
+                return;
+            }
             if dist > 1.3 {
                 let n = dir.normalize();
                 intent.mv = Vec2::new(n.x, -n.z);
             } else if bot.attack_t <= 0.0 {
                 let seq = [0, 0, 1, 0, 2];
-                match seq[bot.combo % seq.len()] {
-                    0 => intent.jab = true,
-                    1 => intent.kick = true,
-                    _ => intent.throw = true,
-                }
+                press(
+                    match seq[bot.combo % seq.len()] {
+                        0 => Press::Jab,
+                        1 => Press::Kick,
+                        _ => Press::Throw,
+                    },
+                    true,
+                );
                 bot.combo += 1;
                 bot.attack_t = if stunned { 0.35 } else { 0.55 };
             }
@@ -163,8 +214,12 @@ struct Shots {
     t: f32,
     n: u32,
     periodic: u32,
+    impacts: u32,
     pending: Vec<(f32, String)>,
 }
+
+/// Impact screenshots per run (they catch the hitstop frame and its flash).
+const IMPACT_SHOTS: u32 = 6;
 
 #[allow(clippy::too_many_arguments)]
 fn screenshots(
@@ -174,6 +229,7 @@ fn screenshots(
     keys: Res<ButtonInput<KeyCode>>,
     state: Res<State<GameState>>,
     mut outcomes: MessageReader<crate::combat::FightOutcome>,
+    mut impacts: MessageReader<crate::combat::Impact>,
     mut shots: Local<Shots>,
     mut exit: MessageWriter<AppExit>,
 ) {
@@ -189,6 +245,15 @@ fn screenshots(
             shots
                 .pending
                 .push((t + 0.9, format!("{o:?}").to_lowercase()));
+        }
+        for i in impacts.read() {
+            if shots.impacts < IMPACT_SHOTS {
+                shots.impacts += 1;
+                let t = shots.t;
+                shots
+                    .pending
+                    .push((t, format!("impact_{:?}", i.kind).to_lowercase()));
+            }
         }
         if state.is_changed() {
             let t = shots.t;
@@ -231,10 +296,9 @@ fn screenshots(
 
 pub fn plugin(app: &mut App) {
     app.add_systems(
-        Update,
+        FixedUpdate,
         drive
             .in_set(GameSet::Input)
-            .after(crate::player::read_input)
             .before(crate::player::begin_night),
     )
     .add_systems(Update, screenshots);

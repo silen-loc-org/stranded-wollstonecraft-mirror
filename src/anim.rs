@@ -19,6 +19,7 @@ pub enum Clip {
     Block,
     Hook,
     Hit,
+    Dodge,
     Stagger,
     Fall,
     Down,
@@ -28,7 +29,7 @@ pub enum Clip {
 }
 
 impl Clip {
-    pub const ALL: [Clip; 17] = [
+    pub const ALL: [Clip; 18] = [
         Clip::Idle,
         Clip::Walk,
         Clip::Run,
@@ -40,6 +41,7 @@ impl Clip {
         Clip::Block,
         Clip::Hook,
         Clip::Hit,
+        Clip::Dodge,
         Clip::Stagger,
         Clip::Fall,
         Clip::Down,
@@ -62,6 +64,7 @@ impl Clip {
             Clip::Block => "Block",
             Clip::Hook => "Hook",
             Clip::Hit => "Hit",
+            Clip::Dodge => "Dodge",
             Clip::Stagger => "Stagger",
             Clip::Fall => "Fall",
             Clip::Down => "Down",
@@ -88,6 +91,7 @@ impl Clip {
     fn fade(self) -> f32 {
         match self {
             Clip::Jab | Clip::Cross | Clip::Kick | Clip::Hit => 0.06,
+            Clip::Dodge => 0.05,
             Clip::Throw | Clip::Hook | Clip::Block | Clip::Stagger => 0.1,
             Clip::Fall => 0.08,
             _ => 0.22,

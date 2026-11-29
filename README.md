@@ -44,11 +44,17 @@ mise run preview        # Mara's animation contact sheet
 | Kick | K / RMB |
 | Throw (close range) | L / F |
 | Block | hold Space |
+| Dodge | C / Left Alt |
 | Start / walk again | Enter |
 | Screenshot | F12 |
 
-A red glow means a big hook is coming. Block it to leave him open, or hit
-him during the wind-up for a counter hit.
+A red glow means a big hook is coming. Block it or dodge it to leave him
+open, or hit him during the wind-up for a counter hit.
+
+Presses are buffered for 0.15 s, so you can press the next strike a little
+early: it comes out as soon as the current one allows. Every move's timing
+(startup, active, recovery, cancel windows) is in one table in
+`src/components.rs`.
 
 ![A fight on Kestrel Avenue](docs/media/fight.png)
 
@@ -82,6 +88,7 @@ and click "Fetch Bevy registry" in the Skein panel.
 | `--forward` | forward renderer with MSAA ×4 and alpha-to-coverage hair (no SSR) |
 | `--autoplay` | the bot plays the night |
 | `--bot-passive` | the bot doesn't fight back (QA for the downed path) |
+| `--bot-defend` | the bot only blocks and dodges (QA for defence) |
 | `--shots DIR` | screenshot every 3 s and at key events |
 | `--exit-after S` | quit after S seconds |
 | `--seed N` | fixed random seed |

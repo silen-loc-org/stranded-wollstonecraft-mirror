@@ -8,9 +8,11 @@
 //!   level       Kestrel Avenue scene, Skein hooks, lights, camera rig
 //!   materials   wet street, skin and hair WGSL materials
 //!   anim        animation-graph driver shared by every character
-//!   player      input + Mara's movement and moves
+//!   input       held controls + the input buffer
+//!   player      Mara's movement and moves
 //!   npc         pedestrians, harass_trigger and harasser AI
 //!   combat      hit resolution, telegraphs, counters, outcomes
+//!   feel        hitstop, camera shake, impact flashes
 //!   ragdoll     Avian ragdolls on knockout
 //!   crowd       bystanders gather, call out and cheer
 //!   reputation  rewards + persistence across walks
@@ -30,6 +32,8 @@ mod camera;
 mod combat;
 mod components;
 mod crowd;
+mod feel;
+mod input;
 mod level;
 mod loading;
 mod materials;
@@ -59,6 +63,8 @@ pub struct Settings {
     pub physics_debug: bool,
     /// Bot never fights back (QA for the downed path).
     pub bot_passive: bool,
+    /// Bot only defends: blocks and dodges, never strikes (QA for defence).
+    pub bot_defend: bool,
     pub seed: u64,
 }
 
@@ -78,6 +84,7 @@ impl Settings {
             exit_after: value("--exit-after").and_then(|v| v.parse().ok()),
             physics_debug: flag("--physics-debug"),
             bot_passive: flag("--bot-passive"),
+            bot_defend: flag("--bot-defend"),
             seed: value("--seed")
                 .and_then(|v| v.parse().ok())
                 .unwrap_or_else(|| {
@@ -113,12 +120,15 @@ fn main() {
             ..default()
         }))
         .add_plugins((
-            PhysicsPlugins::default(),
+            // Gameplay runs on the fixed tick; interpolate every body's
+            // transform between ticks so motion stays smooth on screen.
+            PhysicsPlugins::default().set(PhysicsInterpolationPlugin::interpolate_all()),
             bevy_kira_audio::AudioPlugin,
             bevy_skein::SkeinPlugin::default(),
         ))
         .add_plugins((
             states::plugin,
+            input::plugin,
             loading::plugin,
             materials::plugin,
             level::plugin,
@@ -136,6 +146,7 @@ fn main() {
             audio::plugin,
             rain::plugin,
             autoplay::plugin,
+            feel::plugin,
         ));
     if settings.physics_debug {
         app.add_plugins(PhysicsDebugPlugin);

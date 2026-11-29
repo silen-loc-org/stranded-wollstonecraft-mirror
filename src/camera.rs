@@ -21,6 +21,26 @@ use crate::{
 #[derive(Component)]
 pub struct MainCamera;
 
+/// Camera shake: hits add trauma, which decays in real time; the offset is
+/// trauma² so small hits stay subtle.
+#[derive(Resource, Default)]
+pub struct Shake {
+    trauma: f32,
+    /// Offset applied last frame, taken off before the follow step.
+    applied: Vec3,
+}
+
+impl Shake {
+    pub fn add(&mut self, trauma: f32) {
+        self.trauma = (self.trauma + trauma).min(1.0);
+    }
+}
+
+/// Largest shake offset (m) at full trauma.
+const SHAKE_AMPLITUDE: f32 = 0.16;
+/// Trauma lost per second.
+const SHAKE_DECAY: f32 = 2.2;
+
 fn spawn_camera(mut commands: Commands, settings: Res<Settings>) {
     let mut cam = commands.spawn((
         MainCamera,
@@ -62,6 +82,8 @@ fn spawn_camera(mut commands: Commands, settings: Res<Settings>) {
 #[allow(clippy::type_complexity)]
 fn follow(
     time: Res<Time>,
+    real: Res<Time<Real>>,
+    mut shake: ResMut<Shake>,
     state: Res<State<GameState>>,
     markers: Res<LevelMarkers>,
     fight: Res<Fight>,
@@ -72,6 +94,8 @@ fn follow(
     let Ok(mut cam) = cam.single_mut() else {
         return;
     };
+    cam.translation -= shake.applied;
+    shake.applied = Vec3::ZERO;
     let dt = time.delta_secs();
     let t = time.elapsed_secs();
     let p = player.single().map(|t| t.translation).ok();
@@ -119,9 +143,22 @@ fn follow(
     cam.translation = cam.translation.lerp(eye, k);
     let target = cam.looking_at(look, Vec3::Y).rotation;
     cam.rotation = cam.rotation.slerp(target, (k * 1.6).min(1.0));
+
+    // Shake on top, in real time so it keeps moving through a hitstop.
+    if shake.trauma > 0.0 {
+        let s = real.elapsed_secs();
+        let n1 = (s * 47.0).sin() * 0.6 + (s * 23.3 + 1.7).sin() * 0.4;
+        let n2 = (s * 41.0 + 0.6).sin() * 0.6 + (s * 19.1 + 2.9).sin() * 0.4;
+        let amp = SHAKE_AMPLITUDE * shake.trauma * shake.trauma;
+        let offset = (cam.right() * n1 + cam.up() * n2) * amp;
+        cam.translation += offset;
+        shake.applied = offset;
+        shake.trauma = (shake.trauma - SHAKE_DECAY * real.delta_secs()).max(0.0);
+    }
 }
 
 pub fn plugin(app: &mut App) {
-    app.add_systems(Startup, spawn_camera)
+    app.init_resource::<Shake>()
+        .add_systems(Startup, spawn_camera)
         .add_systems(Update, follow.in_set(GameSet::Camera));
 }

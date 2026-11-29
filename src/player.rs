@@ -1,5 +1,5 @@
-//! Mara: input, movement (shared kinematic move-and-slide for everyone),
-//! starting her moves, the downed sequence and reaching home.
+//! Mara: movement (shared kinematic move-and-slide for everyone), starting
+//! her moves from the input buffer, the downed sequence and reaching home.
 
 use avian3d::prelude::*;
 use bevy::prelude::*;
@@ -8,6 +8,7 @@ use crate::{
     Settings,
     anim::{Anim, CharacterLibrary, Clip, ModelId, spawn_character},
     components::*,
+    input::{InputBuffer, Intent},
     level::LevelMarkers,
     npc::{EncounterPlan, Fight, Harasser},
     ragdoll::RagdollPart,
@@ -18,53 +19,6 @@ use crate::{
 
 pub const WALK_SPEED: f32 = 1.7;
 pub const RUN_SPEED: f32 = 3.9;
-
-/// What the player wants this frame, from the keyboard/mouse or the bot.
-#[derive(Resource, Default, Debug, Clone)]
-pub struct Intent {
-    /// x = right, y = forward (down the street)
-    pub mv: Vec2,
-    pub run: bool,
-    pub jab: bool,
-    pub kick: bool,
-    pub throw: bool,
-    pub block: bool,
-    pub confront: bool,
-    pub start: bool,
-}
-
-pub fn read_input(
-    keys: Res<ButtonInput<KeyCode>>,
-    mouse: Res<ButtonInput<MouseButton>>,
-    settings: Res<Settings>,
-    mut intent: ResMut<Intent>,
-) {
-    *intent = Intent::default();
-    if settings.autoplay {
-        return;
-    }
-    let mut mv = Vec2::ZERO;
-    if keys.pressed(KeyCode::KeyW) || keys.pressed(KeyCode::ArrowUp) {
-        mv.y += 1.0;
-    }
-    if keys.pressed(KeyCode::KeyS) || keys.pressed(KeyCode::ArrowDown) {
-        mv.y -= 1.0;
-    }
-    if keys.pressed(KeyCode::KeyD) || keys.pressed(KeyCode::ArrowRight) {
-        mv.x += 1.0;
-    }
-    if keys.pressed(KeyCode::KeyA) || keys.pressed(KeyCode::ArrowLeft) {
-        mv.x -= 1.0;
-    }
-    intent.mv = mv.clamp_length_max(1.0);
-    intent.run = keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight);
-    intent.jab = keys.just_pressed(KeyCode::KeyJ) || mouse.just_pressed(MouseButton::Left);
-    intent.kick = keys.just_pressed(KeyCode::KeyK) || mouse.just_pressed(MouseButton::Right);
-    intent.throw = keys.just_pressed(KeyCode::KeyL) || keys.just_pressed(KeyCode::KeyF);
-    intent.block = keys.pressed(KeyCode::Space);
-    intent.confront = keys.just_pressed(KeyCode::KeyE);
-    intent.start = keys.just_pressed(KeyCode::Enter);
-}
 
 pub fn spawn_body_collider(commands: &mut Commands, root: Entity) {
     let child = commands
@@ -88,7 +42,7 @@ pub fn spawn_body_collider(commands: &mut Commands, root: Entity) {
 #[allow(clippy::too_many_arguments)]
 pub fn begin_night(
     mut commands: Commands,
-    intent: Res<Intent>,
+    mut buffer: ResMut<InputBuffer>,
     state: Res<State<GameState>>,
     mut next: ResMut<NextState<GameState>>,
     lib: Res<CharacterLibrary>,
@@ -97,9 +51,12 @@ pub fn begin_night(
     old: Query<Entity, Or<(With<Player>, With<Npc>, With<RagdollPart>, With<Ephemeral>)>>,
     mut nights: Local<u64>,
 ) {
-    if !intent.start || !matches!(state.get(), GameState::Intro | GameState::NightSummary) {
+    if !matches!(state.get(), GameState::Intro | GameState::NightSummary)
+        || !buffer.take(Press::Start)
+    {
         return;
     }
+    buffer.clear();
     for e in &old {
         commands.entity(e).despawn();
     }
@@ -138,13 +95,29 @@ const RECOVERY_DRIFT: f32 = 0.35;
 const AIM_RANGE: f32 = 2.4;
 /// Cosine of the half-angle of that cone (about 60°).
 const AIM_COS: f32 = 0.5;
+/// A throw needs a hittable man this close.
+const THROW_RANGE: f32 = 1.5;
 /// Walk clip speed (m/s) at playback speed 1, used to keep the feet planted.
 const WALK_CLIP_SPEED: f32 = 1.45;
 const RUN_CLIP_SPEED: f32 = 3.4;
 
+/// What Mara does with the press the buffer hands over.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Action {
+    Strike(Move),
+    Dodge,
+}
+
 /// Mara's steering, facing and moves.
 ///
-/// Moves are decided first: a strike started this frame owns the animation
+/// Each tick she takes at most one press from the input buffer, as soon as
+/// what she is doing allows it:
+/// - idle: any strike or a dodge;
+/// - in a strike's cancel window: the chains listed in its `MoveSpec`;
+/// - in its recovery (after `defend_cancel`): a dodge, or a held block;
+/// - late in a dodge: any strike.
+///
+/// Moves are decided first: a strike started this tick owns the animation
 /// and the movement, even though its `Attack` component only lands when the
 /// commands are applied.
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
@@ -152,6 +125,7 @@ fn player_control(
     mut commands: Commands,
     time: Res<Time>,
     intent: Res<Intent>,
+    mut buffer: ResMut<InputBuffer>,
     state: Res<State<GameState>>,
     fight: Res<Fight>,
     mut player: Query<
@@ -160,7 +134,8 @@ fn player_control(
             &Transform,
             &mut Mover,
             &mut Anim,
-            Option<&mut Attack>,
+            Option<&Attack>,
+            Option<&mut Dodge>,
             Option<&Stunned>,
             Option<&Blocking>,
             &mut Health,
@@ -171,7 +146,7 @@ fn player_control(
     harassers: Query<(&Transform, &Harasser), Without<Player>>,
     mut sfx: MessageWriter<Sfx>,
 ) {
-    let Ok((e, t, mut mover, mut anim, mut attack, stunned, blocking, mut health)) =
+    let Ok((e, t, mut mover, mut anim, attack, mut dodge, stunned, blocking, mut health)) =
         player.single_mut()
     else {
         return;
@@ -186,46 +161,101 @@ fn player_control(
     let moving = dir.length_squared() > 0.01;
     let fwd = forward_of(t);
 
-    // ---- Moves ----
-    let wanted = if intent.jab {
-        Some(Move::Jab)
-    } else if intent.kick {
-        Some(Move::Kick)
-    } else if intent.throw {
-        let close = opponent.is_some_and(|o| o.translation.distance(t.translation) < 1.5);
-        close.then_some(Move::Throw)
-    } else {
-        None
-    };
-    let mut started = None;
-    if let Some(m) = wanted
-        && stunned.is_none()
-        && !downed
-    {
-        match attack.as_deref_mut() {
-            None => {
-                started = Some(m);
-                commands
-                    .entity(e)
-                    .insert(Attack::new(m))
-                    .remove::<Blocking>();
-                anim.replay(m.spec().clip);
-                sfx.write(Sfx::Swing);
-            }
-            // Buffer one follow-up. Jab twice for jab -> cross; anything
-            // else chains as pressed once the current move ends.
-            Some(a) if a.queued.is_none() && a.t > 0.08 => {
-                a.queued = Some(if a.kind == Move::Jab && m == Move::Jab {
-                    Move::Cross
-                } else {
-                    m
-                });
-            }
-            _ => {}
-        }
+    // ---- Where things stand ----
+    if let Some(d) = dodge.as_deref_mut() {
+        d.t += dt;
     }
-    let attack = attack.as_deref();
-    let busy = started.is_some() || attack.is_some() || stunned.is_some() || downed;
+    let dodge_t = dodge
+        .as_deref()
+        .map(|d| d.t)
+        .filter(|t| *t < DODGE.duration);
+    if dodge.is_some() && dodge_t.is_none() {
+        commands.entity(e).remove::<Dodge>();
+    }
+    // A finished strike counts as no strike (combat removes it this tick).
+    let mut current = attack.filter(|a| a.phase() != Phase::Done);
+    let can_act = stunned.is_none() && !downed;
+
+    let throw_ok = harassers
+        .iter()
+        .any(|(ht, h)| h.hittable() && ht.translation.distance(t.translation) < THROW_RANGE);
+    let usable = |m: Move| (m != Move::Throw || throw_ok).then_some(Action::Strike(m));
+    let base = |p: Press| match p {
+        Press::Dodge => Some(Action::Dodge),
+        _ => p.base_move().and_then(usable),
+    };
+
+    // ---- Take a press from the buffer ----
+    let action = if !can_act {
+        None
+    } else if let Some(a) = current {
+        let (chain, defend) = (a.chain_open(), a.defend_open());
+        buffer.take_latest(|p| match p {
+            Press::Dodge => defend.then_some(Action::Dodge),
+            _ if chain => a
+                .spec()
+                .chains
+                .iter()
+                .find(|(q, _)| *q == p)
+                .and_then(|(_, m)| usable(*m)),
+            _ => None,
+        })
+    } else if let Some(dodge_in) = dodge_t {
+        if dodge_in >= DODGE.attack_cancel {
+            buffer.take_latest(|p| if p == Press::Dodge { None } else { base(p) })
+        } else {
+            None
+        }
+    } else {
+        buffer.take_latest(base)
+    };
+
+    // Holding block cancels a strike's recovery (fights only).
+    if action.is_none() && fighting && intent.block && current.is_some_and(|a| a.defend_open()) {
+        commands.entity(e).remove::<Attack>();
+        current = None;
+    }
+
+    let mut started = None;
+    let mut dodge_dir = dodge.as_deref().map(|d| d.dir);
+    match action {
+        Some(Action::Strike(m)) => {
+            debug!("strike {m:?} (from {:?})", current.map(|a| (a.kind, a.t)));
+            started = Some(m);
+            current = None;
+            commands
+                .entity(e)
+                .insert(Attack::new(m))
+                .remove::<(Blocking, Dodge)>();
+            anim.replay(m.spec().clip);
+            sfx.write(Sfx::Swing);
+        }
+        Some(Action::Dodge) => {
+            debug!("dodge (from {:?})", current.map(|a| (a.kind, a.t)));
+            // Step where she is steering; with no direction, step back.
+            let d = if moving { dir.normalize() } else { -fwd };
+            dodge_dir = Some(d);
+            current = None;
+            commands
+                .entity(e)
+                .insert(Dodge {
+                    t: 0.0,
+                    dir: d,
+                    slipped: false,
+                })
+                .remove::<(Attack, Blocking)>();
+            anim.replay(Clip::Dodge);
+            sfx.write(Sfx::Footstep);
+        }
+        None => {}
+    }
+    let dodging = matches!(action, Some(Action::Dodge)) || (started.is_none() && dodge_t.is_some());
+    let dodge_t = if matches!(action, Some(Action::Dodge)) {
+        Some(0.0)
+    } else {
+        dodge_t
+    };
+    let busy = started.is_some() || current.is_some() || dodging || stunned.is_some() || downed;
 
     // Soft aim: turn a new strike onto the nearest hittable man ahead.
     let aim = started.and_then(|_| {
@@ -254,41 +284,46 @@ fn player_control(
     }
 
     // ---- Movement ----
-    let target = if downed || stunned.is_some() {
-        Vec3::ZERO
-    } else if let Some(m) = started {
-        // Step into a new strike along where it is aimed.
-        let along = aim.map_or(fwd, |y| Vec3::new(y.sin(), 0.0, y.cos()));
-        along * m.spec().step
-    } else if let Some(a) = attack {
-        if a.t < a.hit_frame {
-            fwd * a.kind.spec().step
-        } else {
-            dir * RECOVERY_DRIFT
-        }
+    if let (true, Some(d), Some(dt_in)) = (dodging, dodge_dir, dodge_t) {
+        // A dodge sets the velocity outright: a burst that eases off.
+        let k = (1.0 - dt_in / DODGE.duration).max(0.0);
+        mover.velocity = d * DODGE.speed * k;
     } else {
-        let speed = if wants_block {
-            BLOCK_SPEED
-        } else if fighting {
-            FIGHT_SPEED
-        } else if intent.run {
-            RUN_SPEED
+        let target = if downed || stunned.is_some() {
+            Vec3::ZERO
+        } else if let Some(m) = started {
+            // Step into a new strike along where it is aimed.
+            let along = aim.map_or(fwd, |y| Vec3::new(y.sin(), 0.0, y.cos()));
+            along * m.spec().step
+        } else if let Some(a) = current {
+            match a.phase() {
+                Phase::Startup | Phase::Active => fwd * a.spec().step,
+                _ => dir * RECOVERY_DRIFT,
+            }
         } else {
-            WALK_SPEED
+            let speed = if wants_block {
+                BLOCK_SPEED
+            } else if fighting {
+                FIGHT_SPEED
+            } else if intent.run {
+                RUN_SPEED
+            } else {
+                WALK_SPEED
+            };
+            dir * speed
         };
-        dir * speed
-    };
-    let rate = if target.length_squared() > mover.velocity.length_squared() {
-        ACCEL
-    } else {
-        DECEL
-    };
-    mover.velocity = mover.velocity.move_towards(target, rate * dt);
+        let rate = if target.length_squared() > mover.velocity.length_squared() {
+            ACCEL
+        } else {
+            DECEL
+        };
+        mover.velocity = mover.velocity.move_towards(target, rate * dt);
+    }
 
     mover.face = match opponent {
         Some(o) if fighting => Some(yaw_of(o.translation - t.translation)),
         _ if started.is_some() => aim.or(mover.face),
-        // Hold the heading through a move or a stagger.
+        // Hold the heading through a move, a dodge or a stagger.
         _ if busy => mover.face,
         _ if moving => Some(yaw_of(dir)),
         _ => None,
@@ -336,8 +371,12 @@ fn move_characters(
     move_and_slide: MoveAndSlide,
 ) {
     let dt = time.delta_secs();
-    for (e, mut t, mover, body) in &mut q {
-        let v = Vec3::new(mover.velocity.x, 0.0, mover.velocity.z);
+    for (e, mut t, mut mover, body) in &mut q {
+        let v = (mover.velocity + mover.push).with_y(0.0);
+        mover.push *= (-FEEL.push_decay * dt).exp();
+        if mover.push.length_squared() < 1e-4 {
+            mover.push = Vec3::ZERO;
+        }
         if v.length_squared() > 1e-6 {
             if let Ok(collider) = colliders.get(body.0) {
                 let filter = SpatialQueryFilter::from_mask([Layer::World, Layer::Character])
@@ -412,7 +451,9 @@ fn reset_downed(
 ) {
     downed.t = 0.0;
     if let Ok(e) = p.single() {
-        commands.entity(e).remove::<(Attack, Blocking, Stunned)>();
+        commands
+            .entity(e)
+            .remove::<(Attack, Blocking, Stunned, Dodge)>();
     }
 }
 
@@ -450,17 +491,13 @@ fn footsteps(
 }
 
 pub fn plugin(app: &mut App) {
-    app.init_resource::<Intent>()
-        .init_resource::<Downed>()
+    app.init_resource::<Downed>()
         .add_message::<Say>()
         .add_message::<Popup>()
         .add_message::<Sfx>()
+        .add_systems(FixedUpdate, begin_night.in_set(GameSet::Input))
         .add_systems(
-            Update,
-            (read_input, begin_night).chain().in_set(GameSet::Input),
-        )
-        .add_systems(
-            Update,
+            FixedUpdate,
             (
                 player_control.run_if(on_street),
                 downed_sequence.run_if(in_state(GameState::Downed)),
